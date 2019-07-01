@@ -1,7 +1,7 @@
-import importlib.metadata
+import pkg_resources
 
 
 try:
-	__version__ = importlib.metadata.version('snscrape')
-except importlib.metadata.PackageNotFoundError:
+	__version__ = pkg_resources.get_distribution('snscrape').version
+except pkg_resources.DistributionNotFound:
 	__version__ = None
