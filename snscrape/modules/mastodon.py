@@ -8,7 +8,6 @@ import enum
 import json
 import logging
 import snscrape.base
-import snscrape.utils
 import time
 import typing
 import urllib.parse
@@ -68,7 +67,7 @@ class PollOption:
 
 
 @dataclasses.dataclass
-class User(snscrape.base.Item):
+class User(snscrape.base.Entity):
 	account: str # @username@domain.invalid
 	displayName: typing.Optional[str] = None
 	displayNameWithCustomEmojis: typing.Optional[typing.List[typing.Union[str, 'CustomEmoji']]] = None
@@ -93,8 +92,8 @@ class CustomEmoji:
 
 
 class _MastodonCommonScraper(snscrape.base.Scraper):
-	def __init__(self, **kwargs):
-		super().__init__(**kwargs)
+	def __init__(self, *args, **kwargs):
+		super().__init__(*args, **kwargs)
 		self._headers = {'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64; rv:52.0) Gecko/20100101 Firefox/52.0', 'Accept-Language': 'en-US,en;q=0.5'}
 		self._lastRequest = 0
 
@@ -121,7 +120,7 @@ class _MastodonCommonScraper(snscrape.base.Scraper):
 				link = info.find('a', class_ = 'detailed-status__datetime')
 			tootKwargs['url'] = link['href']
 			tootKwargs['id'] = tootKwargs['url'].rsplit('/', 1)[1]
-			tootKwargs['date'] = datetime.datetime.strptime(info.find('data', class_ = 'dt-published')['value'], '%Y-%m-%dT%H:%M:%S+00:00').replace(tzinfo = datetime.timezone.utc)
+			tootKwargs['date'] = datetime.datetime.strptime(info.find('data', class_ = 'dt-published')['value'], '%Y-%m-%dT%H:%M:%S+00:00')
 
 			userKwargs = {}
 			userLink = info.find('a', class_ = 'status__display-name')
@@ -183,7 +182,7 @@ class _MastodonCommonScraper(snscrape.base.Scraper):
 				o = json.loads(pollDiv['data-props'])
 				pollKwargs = {}
 				pollKwargs['id'] = o['poll']['id']
-				pollKwargs['expirationDate'] = datetime.datetime.strptime(o['poll']['expires_at'], '%Y-%m-%dT%H:%M:%S.%fZ').replace(tzinfo = datetime.timezone.utc)
+				pollKwargs['expirationDate'] = datetime.datetime.strptime(o['poll']['expires_at'], '%Y-%m-%dT%H:%M:%S.%fZ')
 				pollKwargs['multiple'] = o['poll']['multiple']
 				pollKwargs['options'] = [PollOption(title = op['title'], votesCount = op['votes_count']) for op in o['poll']['options']]
 				pollKwargs['votesCount'] = o['poll']['votes_count']
@@ -246,8 +245,8 @@ class _MastodonCommonScraper(snscrape.base.Scraper):
 class MastodonProfileScraper(_MastodonCommonScraper):
 	name = 'mastodon-profile'
 
-	def __init__(self, account, **kwargs):
-		super().__init__(**kwargs)
+	def __init__(self, account, *args, **kwargs):
+		super().__init__(*args, **kwargs)
 		if account.startswith('@') and account.count('@') == 2:
 			account, domain = account[1:].split('@')
 			url = f'https://{domain}/@{account}'
@@ -289,12 +288,12 @@ class MastodonProfileScraper(_MastodonCommonScraper):
 			url = urllib.parse.urljoin(r.url, nextA['href'])
 
 	@classmethod
-	def _cli_setup_parser(cls, subparser):
-		subparser.add_argument('account', type = snscrape.utils.nonempty_string_arg('account'), help = 'A Mastodon account. This can be either a URL to the profile page or a string of the form @account@instance.example.org')
+	def cli_setup_parser(cls, subparser):
+		subparser.add_argument('account', type = snscrape.base.nonempty_string('account'), help = 'A Mastodon account. This can be either a URL to the profile page or a string of the form @account@instance.example.org')
 
 	@classmethod
-	def _cli_from_args(cls, args):
-		return cls._cli_construct(args, args.account)
+	def cli_from_args(cls, args):
+		return cls.cli_construct(args, args.account)
 
 
 class MastodonTootScraperMode(enum.Enum):
@@ -302,7 +301,7 @@ class MastodonTootScraperMode(enum.Enum):
 	THREAD = 'thread'
 
 	@classmethod
-	def _cli_from_args(cls, args):
+	def cli_from_args(cls, args):
 		if args.thread:
 			return cls.THREAD
 		return cls.SINGLE
@@ -311,8 +310,8 @@ class MastodonTootScraperMode(enum.Enum):
 class MastodonTootScraper(_MastodonCommonScraper):
 	name = 'mastodon-toot'
 
-	def __init__(self, url, *, mode = MastodonTootScraperMode.SINGLE, **kwargs):
-		super().__init__(**kwargs)
+	def __init__(self, url, mode, *args, **kwargs):
+		super().__init__(*args, **kwargs)
 		self._url = url
 		self._mode = mode
 
@@ -332,10 +331,10 @@ class MastodonTootScraper(_MastodonCommonScraper):
 			yield from self._entries_to_items(soup.find('div', class_ = 'activity-stream').find_all('div', class_ = 'entry'), r.url)
 
 	@classmethod
-	def _cli_setup_parser(cls, subparser):
+	def cli_setup_parser(cls, subparser):
 		subparser.add_argument('--thread', action = 'store_true', help = 'Collect thread around the toot referenced by the URL')
-		subparser.add_argument('url', type = snscrape.utils.nonempty_string_arg('url'), help = 'A URL for a toot')
+		subparser.add_argument('url', type = snscrape.base.nonempty_string('url'), help = 'A URL for a toot')
 
 	@classmethod
-	def _cli_from_args(cls, args):
-		return cls._cli_construct(args, args.url, mode = MastodonTootScraperMode._cli_from_args(args))
+	def cli_from_args(cls, args):
+		return cls.cli_construct(args, args.url, MastodonTootScraperMode.cli_from_args(args))
