@@ -139,7 +139,6 @@ class Coordinates:
 
 @dataclasses.dataclass
 class Place:
-	id: str
 	fullName: str
 	name: str
 	type: str
@@ -422,9 +421,9 @@ class UnifiedCardApp:
 	type: str
 	id: str
 	title: str
-	category: str
 	countryCode: str
 	url: str
+	category: typing.Optional[str] = None
 	description: typing.Optional[str] = None
 	iconMediumKey: typing.Optional[UnifiedCardMediumKey] = None
 	size: typing.Optional[int] = None
@@ -892,7 +891,7 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			if (coords := tweet['geo']['coordinates']) and len(coords) == 2:
 				kwargs['coordinates'] = Coordinates(coords[1], coords[0])
 		if tweet.get('place'):
-			kwargs['place'] = Place(tweet['place']['id'], tweet['place']['full_name'], tweet['place']['name'], tweet['place']['place_type'], tweet['place']['country'], tweet['place']['country_code'])
+			kwargs['place'] = Place(tweet['place']['full_name'], tweet['place']['name'], tweet['place']['place_type'], tweet['place']['country'], tweet['place']['country_code'])
 			if 'coordinates' not in kwargs and tweet['place'].get('bounding_box') and (coords := tweet['place']['bounding_box']['coordinates']) and coords[0] and len(coords[0][0]) == 2:
 				# Take the first (longitude, latitude) couple of the "place square"
 				kwargs['coordinates'] = Coordinates(coords[0][0][0], coords[0][0][1])
@@ -1238,7 +1237,8 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 						vKwargs['title'] = var['title']['content']
 						if 'description' in var:
 							vKwargs['description'] = var['description']['content']
-						vKwargs['category'] = var['category']['content']
+						if 'category' in var:
+							vKwargs['category'] = var['category']['content']
 						if (ratings := var['ratings']):
 							vKwargs['ratingAverage'] = var['ratings']['star']
 							vKwargs['ratingCount'] = var['ratings']['count']
