@@ -7,6 +7,7 @@ __all__ = [
 	'TwitterUserScraper',
 	'TwitterProfileScraper',
 	'TwitterHashtagScraper',
+	'TwitterCashtagScraper',
 	'TwitterTweetScraperMode',
 	'TwitterTweetScraper',
 	'TwitterListPostsScraper',
@@ -1411,21 +1412,14 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			#TODO Tombstones will cause a crash here.
 			kwargs['retweetedTweet'] = self._graphql_timeline_tweet_item_result_to_tweet(tweet['retweeted_status_result']['result'])
 		if 'quoted_status_result' in result:
-			if 'result' not in result['quoted_status_result']:
-				_logger.warning(f'quoted_status_result for {tweet["quoted_status_id_str"]} without an actual result on tweet {self._get_tweet_id(tweet)}, using TweetRef')
-				kwargs['quotedTweet'] = TweetRef(int(tweet['quoted_status_id_str']))
-			else:
-				kwargs['quotedTweet'] = self._graphql_timeline_tweet_item_result_to_tweet(result['quoted_status_result']['result'], tweetId = int(tweet['quoted_status_id_str']))
+			kwargs['quotedTweet'] = self._graphql_timeline_tweet_item_result_to_tweet(result['quoted_status_result']['result'], tweetId = int(tweet['quoted_status_id_str']))
 		elif result.get('quotedRefResult'):
 			if result['quotedRefResult']['result']['__typename'] == 'TweetTombstone':
 				kwargs['quotedTweet'] = self._graphql_timeline_tweet_item_result_to_tweet(result['quotedRefResult']['result'], tweetId = int(tweet['quoted_status_id_str']))
 			else:
-				qTweet = result['quotedRefResult']['result']
-				if result['quotedRefResult']['result']['__typename'] not in ('Tweet', 'TweetWithVisibilityResults'):
+				if result['quotedRefResult']['result']['__typename'] != 'Tweet':
 					_logger.warning(f'Unknown quotedRefResult type {result["quotedRefResult"]["result"]["__typename"]!r} on tweet {self._get_tweet_id(tweet)}, using TweetRef')
-				elif result['quotedRefResult']['result']['__typename'] == 'TweetWithVisibilityResults':
-					qTweet = qTweet['tweet']
-				kwargs['quotedTweet'] = TweetRef(id = int(qTweet['rest_id']))
+				kwargs['quotedTweet'] = TweetRef(id = int(result['quotedRefResult']['result']['rest_id']))
 		elif 'quoted_status_id_str' in tweet:
 			# Omit the TweetRef if this is a retweet and the quoted tweet ID matches the tweet quoted in the retweeted tweet.
 			if tweet['quoted_status_id_str'] != tweet.get('retweeted_status_result', {}).get('result', {}).get('quoted_status_result', {}).get('result', {}).get('rest_id'):
@@ -1835,6 +1829,23 @@ class TwitterHashtagScraper(TwitterSearchScraper):
 	@classmethod
 	def _cli_from_args(cls, args):
 		return cls._cli_construct(args, args.hashtag)
+
+
+class TwitterCashtagScraper(TwitterSearchScraper):
+	name = 'twitter-cashtag'
+
+	def __init__(self, cashtag, **kwargs):
+		super().__init__(f'${cashtag}', **kwargs)
+		self._cashtag = cashtag
+
+
+	@classmethod
+	def _cli_setup_parser(cls, subparser):
+        	subparser.add_argument('cashtag', type = snscrape.base.nonempty_string('cashtag'), help = 'A Twitter cashtag (without $)')
+
+	@classmethod
+	def _cli_from_args(cls, args):
+        	return cls._cli_construct(args, args.cashtag)
 
 
 class TwitterTweetScraperMode(enum.Enum):
