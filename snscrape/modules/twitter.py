@@ -1,56 +1,8 @@
 __all__ = [
-	'Tweet',
-	'TextLink',
-	'Medium',
-	'Photo',
-	'VideoVariant',
-	'Video',
-	'Gif',
-	'Coordinates',
-	'Place',
-	'Card',
-	'SummaryCard',
-	'AppCard',
-	'PollCard',
-	'PollOption',
-	'PlayerCard',
-	'PromoConvoCard',
-	'PromoConvoAction',
-	'BroadcastCard',
-	'PeriscopeBroadcastCard',
-	'EventCard',
-	'Event',
-	'NewsletterCard',
-	'NewsletterIssueCard',
-	'AmplifyCard',
-	'AppPlayerCard',
-	'SpacesCard',
-	'MessageMeCard',
-	'UnifiedCard',
-	'UnifiedCardComponentObject',
-	'UnifiedCardDetailComponentObject',
-	'UnifiedCardMediumComponentObject',
-	'UnifiedCardButtonGroupComponentObject',
-	'UnifiedCardButton',
-	'UnifiedCardSwipeableMediaComponentObject',
-	'UnifiedCardSwipeableMediaMedium',
-	'UnifiedCardAppStoreComponentObject',
-	'UnifiedCardTwitterListDetailsComponentObject',
-	'UnifiedCardTwitterCommunityDetailsComponentObject',
-	'UnifiedCardDestination',
-	'UnifiedCardApp',
-	'UnifiedCardSwipeableLayoutSlide',
-	'UnifiedCardCollectionLayoutSlide',
-	'Vibe',
-	'TweetRef',
-	'Tombstone',
-	'User',
-	'UserLabel',
-	'UserRef',
-	'Community',
+	'Tweet', 'Medium', 'Photo', 'VideoVariant', 'Video', 'Gif', 'TextLink', 'Coordinates', 'Place',
+	'User', 'UserLabel',
 	'Trend',
 	'GuestTokenManager',
-	'TwitterSearchScraperMode',
 	'TwitterSearchScraper',
 	'TwitterUserScraper',
 	'TwitterProfileScraper',
@@ -59,7 +11,6 @@ __all__ = [
 	'TwitterTweetScraperMode',
 	'TwitterTweetScraper',
 	'TwitterListPostsScraper',
-	'TwitterCommunityScraper',
 	'TwitterTrendsScraper',
 ]
 
@@ -103,7 +54,7 @@ class Tweet(snscrape.base.Item):
 	rawContent: str
 	renderedContent: str
 	id: int
-	user: typing.Union['User', 'UserRef']
+	user: 'User'
 	replyCount: int
 	retweetCount: int
 	likeCount: int
@@ -127,10 +78,8 @@ class Tweet(snscrape.base.Item):
 	card: typing.Optional['Card'] = None
 	viewCount: typing.Optional[int] = None
 	vibe: typing.Optional['Vibe'] = None
-	bookmarkCount: typing.Optional[int] = None
-	pinned: typing.Optional[bool] = None
 
-	username = snscrape.base._DeprecatedProperty('username', lambda self: getattr(self.user, 'username', None), 'user.username')
+	username = snscrape.base._DeprecatedProperty('username', lambda self: self.user.username, 'user.username')
 	outlinks = snscrape.base._DeprecatedProperty('outlinks', lambda self: [x.url for x in self.links] if self.links else [], 'links (url attribute)')
 	outlinksss = snscrape.base._DeprecatedProperty('outlinksss', lambda self: ' '.join(x.url for x in self.links) if self.links else '', 'links (url attribute)')
 	tcooutlinks = snscrape.base._DeprecatedProperty('tcooutlinks', lambda self: [x.tcourl for x in self.links] if self.links else [], 'links (tcourl attribute)')
@@ -533,8 +482,6 @@ class User(snscrape.base.Item):
 	profileImageUrl: typing.Optional[str] = None
 	profileBannerUrl: typing.Optional[str] = None
 	label: typing.Optional['UserLabel'] = None
-	blue: typing.Optional[bool] = None
-	blueType: typing.Optional[str] = None
 
 	descriptionUrls = snscrape.base._DeprecatedProperty('descriptionUrls', lambda self: self.descriptionLinks, 'descriptionLinks')
 	linkUrl = snscrape.base._DeprecatedProperty('linkUrl', lambda self: self.link.url if self.link else None, 'link.url')
@@ -617,7 +564,7 @@ class GuestTokenManager:
 	def setTime(self):
 		return self._setTime
 
-	def reset(self, *, blockUntil = None):
+	def reset(self):
 		self._token = None
 		self._setTime = 0.0
 
@@ -625,7 +572,6 @@ class GuestTokenManager:
 class _CLIGuestTokenManager(GuestTokenManager):
 	def __init__(self):
 		super().__init__()
-		self._blockedUntil = 0
 		cacheHome = os.environ.get('XDG_CACHE_HOME')
 		if not cacheHome or not os.path.isabs(cacheHome):
 			# This should be ${HOME}/.cache, but the HOME environment variable may not exist on non-POSIX-compliant systems.
@@ -641,74 +587,29 @@ class _CLIGuestTokenManager(GuestTokenManager):
 		self._lockFile = f'{self._file}.lock'
 		self._lock = filelock.FileLock(self._lockFile)
 
-	def _locked_load(self):
-		if not os.path.exists(self._file):
-			return None
-		_logger.info(f'Reading guest token file {self._file}')
-		with open(self._file, 'r') as fp:
-			try:
-				o = json.load(fp)
-			except json.JSONDecodeError as e:
-				_logger.warning(f'Malformed guest token file {self._file}: {e!s}')
-				self._locked_delete()
-				return None
-		if o.get('version') != 1:
-			_logger.warning(f'Outdated version of guest token file {self._file}')
-			self._locked_delete()
-			return None
-		return o
-
 	def _read(self):
 		with self._lock:
-			o = self._locked_load()
-		if not o:
+			if not os.path.exists(self._file):
+				return None
+			_logger.info(f'Reading guest token from {self._file}')
+			with open(self._file, 'r') as fp:
+				try:
+					o = json.load(fp)
+				except json.JSONDecodeError as e:
+					_logger.warning(f'Malformed guest token file {self._file}: {e!s}')
+					self.reset()
+					return None
+		self._token = o['token']
+		self._setTime = o['setTime']
+		if self._setTime < time.time() - _GUEST_TOKEN_VALIDITY:
+			_logger.info('Guest token expired')
 			self.reset()
-			return None
-		# Select a random non-blocked valid token if there is one
-		currentTime = time.time()
-		setTimeThreshold = currentTime - _GUEST_TOKEN_VALIDITY
-		validTokens = [token for token, t in o['tokens'].items() if t['setTime'] >= setTimeThreshold and t.get('blockedUntil', 0) < currentTime]
-		if not validTokens:
-			return None
-		token = random.choice(validTokens)
-		self._token = token
-		self._setTime = o['tokens'][token]['setTime']
-		self._blockedUntil = 0
 
 	def _write(self):
 		with self._lock:
-			# Read existing file
-			o = self._locked_load()
-			if not o:
-				o = {'version': 1, 'tokens': {}}
-
-			# Remove expired tokens
-			setTimeThreshold = time.time() - _GUEST_TOKEN_VALIDITY
-			o['tokens'] = {token: details for token, details in o['tokens'].items() if details['setTime'] >= setTimeThreshold}
-
-			# Insert or update current token
-			if self._token:
-				if self._token not in o['tokens']:
-					o['tokens'][self._token] = {}
-				o['tokens'][self._token]['setTime'] = self._setTime
-				if self._blockedUntil:
-					o['tokens'][self._token]['blockedUntil'] = self._blockedUntil
-
-			# Write back out if there are any tokens, else delete
-			if o['tokens']:
-				_logger.info(f'Writing guest token file {self._file}')
-				with open(self._file, 'w') as fp:
-					json.dump(o, fp)
-			else:
-				self._locked_delete()
-
-	def _locked_delete(self):
-		_logger.info(f'Deleting guest token file {self._file}')
-		try:
-			os.remove(self._file)
-		except FileNotFoundError:
-			# Another process likely already removed the file
-			pass
+			_logger.info(f'Writing guest token to {self._file}')
+			with open(self._file, 'w') as fp:
+				json.dump({'token': self.token, 'setTime': self.setTime}, fp)
 
 	@property
 	def token(self):
@@ -726,11 +627,15 @@ class _CLIGuestTokenManager(GuestTokenManager):
 		self.token  # Implicitly reads from the file if necessary
 		return self._setTime
 
-	def reset(self, *, blockUntil = None):
-		self._blockedUntil = blockUntil
-		self._write()
+	def reset(self):
 		super().reset()
-		self._blockedUntil = 0
+		with self._lock:
+			_logger.info(f'Deleting guest token file {self._file}')
+			try:
+				os.remove(self._file)
+			except FileNotFoundError:
+				# Another process likely already removed the file
+				pass
 
 
 class _TwitterTLSAdapter(snscrape.base._HTTPSAdapter):
@@ -757,6 +662,7 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		self._guestTokenManager = guestTokenManager
 		self._maxEmptyPages = maxEmptyPages
 		self._apiHeaders = {
+			'User-Agent': None,
 			'Authorization': _API_AUTHORIZATION_HEADER,
 			'Referer': self._baseUrl,
 			'Accept-Language': 'en-US,en;q=0.5',
@@ -764,16 +670,22 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		adapter = _TwitterTLSAdapter()
 		self._session.mount('https://twitter.com', adapter)
 		self._session.mount('https://api.twitter.com', adapter)
+		self._set_random_user_agent()
+
+	def _set_random_user_agent(self):
+		self._userAgent = f'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/111.0.5563.{random.randint(0, 9999)} Safari/537.{random.randint(0, 99)}'
+		self._apiHeaders['User-Agent'] = self._userAgent
 
 	def _check_guest_token_response(self, r):
 		if r.status_code != 200:
+			self._set_random_user_agent()
 			return False, ('non-200 response' if r.status_code != 404 else 'blocked') + f' ({r.status_code})'
 		return True, None
 
 	def _ensure_guest_token(self, url = None):
 		if self._guestTokenManager.token is None:
 			_logger.info('Retrieving guest token')
-			r = self._get(self._baseUrl if url is None else url, responseOkCallback = self._check_guest_token_response)
+			r = self._get(self._baseUrl if url is None else url, headers = {'User-Agent': self._userAgent}, responseOkCallback = self._check_guest_token_response)
 			if (match := re.search(r'document\.cookie = decodeURIComponent\("gt=(\d+); Max-Age=10800; Domain=\.twitter\.com; Path=/; Secure"\);', r.text)):
 				_logger.debug('Found guest token in HTML')
 				self._guestTokenManager.token = match.group(1)
@@ -793,18 +705,14 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		self._session.cookies.set('gt', self._guestTokenManager.token, domain = '.twitter.com', path = '/', secure = True, expires = self._guestTokenManager.setTime + _GUEST_TOKEN_VALIDITY)
 		self._apiHeaders['x-guest-token'] = self._guestTokenManager.token
 
-	def _unset_guest_token(self, blockUntil):
-		self._guestTokenManager.reset(blockUntil = blockUntil)
+	def _unset_guest_token(self):
+		self._guestTokenManager.reset()
 		del self._session.cookies['gt']
 		del self._apiHeaders['x-guest-token']
 
 	def _check_api_response(self, r):
 		if r.status_code in (403, 404, 429):
-			if r.status_code == 429 and r.headers.get('x-rate-limit-remaining', '') == '0' and 'x-rate-limit-reset' in r.headers:
-				blockUntil = min(int(r.headers['x-rate-limit-reset']), int(time.time()) + 900)
-			else:
-				blockUntil = int(time.time()) + 300
-			self._unset_guest_token(blockUntil)
+			self._unset_guest_token()
 			self._ensure_guest_token()
 			return False, f'blocked ({r.status_code})'
 		if r.headers.get('content-type', '').replace(' ', '') != 'application/json;charset=utf-8':
@@ -813,7 +721,7 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			return False, f'non-200 status code ({r.status_code})'
 		return True, None
 
-	def _get_api_data(self, endpoint, apiType, params, instructionsPath = None):
+	def _get_api_data(self, endpoint, apiType, params):
 		self._ensure_guest_token()
 		if apiType is _TwitterAPIType.GRAPHQL:
 			params = urllib.parse.urlencode({k: json.dumps(v, separators = (',', ':')) for k, v in params.items()}, quote_via = urllib.parse.quote)
@@ -822,33 +730,25 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			obj = r.json()
 		except json.JSONDecodeError as e:
 			raise snscrape.base.ScraperException('Received invalid JSON from Twitter') from e
-		if apiType is _TwitterAPIType.GRAPHQL and 'errors' in obj:
-			msg = 'Twitter responded with an error: ' + ', '.join(f'{e["name"]}: {e["message"]}' for e in obj['errors'])
-			instructions = obj
-			for k in instructionsPath:
-				instructions = instructions.get(k, {})
-			if instructions:
-				_logger.warning(msg)
-			else:
-				raise snscrape.base.ScraperException(msg)
 		return obj
 
-	def _iter_api_data(self, endpoint, apiType, params, paginationParams = None, cursor = None, direction = _ScrollDirection.BOTTOM, instructionsPath = None):
+	def _iter_api_data(self, endpoint, apiType, params, paginationParams = None, cursor = None, direction = _ScrollDirection.BOTTOM):
 		# Iterate over endpoint with params/paginationParams, optionally starting from a cursor
 		# Handles guest token extraction using the baseUrl passed to __init__ etc.
 		# Order from params and paginationParams is preserved. To insert the cursor at a particular location, insert a 'cursor' key into paginationParams there (value is overwritten).
 		# direction controls in which direction it should scroll from the initial response. BOTH equals TOP followed by BOTTOM.
-		# instructionsPath must be present if apiType is GRAPHQL.
 
 		# Logic for dual scrolling: direction is set to top, but if the bottom cursor is found, bottomCursorAndStop is set accordingly.
 		# Once the top pagination is exhausted, the bottomCursorAndStop is used and reset to None; it isn't set anymore after because the first entry condition will always be true for the bottom cursor.
 
-		assert apiType is _TwitterAPIType.GRAPHQL
 		if cursor is None:
 			reqParams = params
 		else:
 			reqParams = copy.deepcopy(paginationParams)
-			reqParams['variables']['cursor'] = cursor
+			if apiType is _TwitterAPIType.V2:
+				reqParams['cursor'] = cursor
+			else:
+				reqParams['variables']['cursor'] = cursor
 		bottomCursorAndStop = None
 		if direction is _ScrollDirection.TOP or direction is _ScrollDirection.BOTH:
 			dir = 'top'
@@ -859,16 +759,22 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		emptyPages = 0
 		while True:
 			_logger.info(f'Retrieving scroll page {cursor}')
-			obj = self._get_api_data(endpoint, apiType, reqParams, instructionsPath = instructionsPath)
+			obj = self._get_api_data(endpoint, apiType, reqParams)
 			yield obj
 
 			# No data format test, just a hard and loud crash if anything's wrong :-)
 			newCursor = None
 			promptCursor = None
 			newBottomCursorAndStop = None
-			instructions = obj
-			for k in instructionsPath:
-				instructions = instructions[k]
+			if apiType is _TwitterAPIType.V2:
+				instructions = obj['timeline']['instructions']
+			elif apiType is _TwitterAPIType.GRAPHQL:
+				if 'user' in obj['data']:
+					# UserTweets, UserTweetsAndReplies
+					instructions = obj['data']['user']['result']['timeline_v2']['timeline']['instructions']
+				else:
+					# TweetDetail
+					instructions = obj['data'].get('threaded_conversation_with_injections_v2', {}).get('instructions', [])
 			entryCount = 0
 			for instruction in instructions:
 				if 'addEntries' in instruction:
@@ -877,18 +783,20 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 					entries = [instruction['replaceEntry']['entry']]
 				elif instruction.get('type') == 'TimelineAddEntries':
 					entries = instruction['entries']
-				elif instruction.get('type') == 'TimelineReplaceEntry':
-					entries = [instruction['entry']]
 				else:
 					continue
 				entryCount += self._count_tweets_and_users(entries)
 				for entry in entries:
 					if not (entry['entryId'].startswith('sq-cursor-') or entry['entryId'].startswith('cursor-')):
 						continue
-					cursorContent = entry['content']
-					while cursorContent.get('itemType') == 'TimelineTimelineItem' or cursorContent.get('entryType') == 'TimelineTimelineItem':
-						cursorContent = cursorContent['itemContent']
-					entryCursor, entryCursorStop = cursorContent['value'], cursorContent.get('stopOnEmptyResponse', None)
+					if apiType is _TwitterAPIType.V2:
+						entryCursor = entry['content']['operation']['cursor']['value']
+						entryCursorStop = entry['content']['operation']['cursor'].get('stopOnEmptyResponse', None)
+					elif apiType is _TwitterAPIType.GRAPHQL:
+						cursorContent = entry['content']
+						while cursorContent.get('itemType') == 'TimelineTimelineItem' or cursorContent.get('entryType') == 'TimelineTimelineItem':
+							cursorContent = cursorContent['itemContent']
+						entryCursor, entryCursorStop = cursorContent['value'], cursorContent.get('stopOnEmptyResponse', None)
 					if entry['entryId'] == f'sq-cursor-{dir}' or entry['entryId'].startswith(f'cursor-{dir}-'):
 						newCursor = entryCursor
 						if entryCursorStop is not None:
@@ -927,35 +835,59 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 				emptyResponsesOnCursor = 0
 			cursor = newCursor
 			reqParams = copy.deepcopy(paginationParams)
-			reqParams['variables']['cursor'] = cursor
+			if apiType is _TwitterAPIType.V2:
+				reqParams['cursor'] = cursor
+			else:
+				reqParams['variables']['cursor'] = cursor
 
 	def _count_tweets_and_users(self, entries):
 		return sum(entry['entryId'].startswith('sq-I-t-') or entry['entryId'].startswith('tweet-') or entry['entryId'].startswith('user-') for entry in entries)
 
+	def _v2_timeline_instructions_to_tweets_or_users(self, obj):
+		# No data format test, just a hard and loud crash if anything's wrong :-)
+		for instruction in obj['timeline']['instructions']:
+			if 'addEntries' in instruction:
+				entries = instruction['addEntries']['entries']
+			elif 'replaceEntry' in instruction:
+				entries = [instruction['replaceEntry']['entry']]
+			else:
+				continue
+			for entry in entries:
+				if entry['entryId'].startswith('sq-I-t-') or entry['entryId'].startswith('tweet-'):
+					yield from self._v2_instruction_tweet_entry_to_tweet(entry['entryId'], entry['content'], obj)
+				elif entry['entryId'].startswith('user-'):
+					yield self._user_to_user(obj['globalObjects']['users'][entry['content']['item']['content']['user']['id']])
+
+	def _v2_instruction_tweet_entry_to_tweet(self, entryId, entry, obj):
+		if 'tweet' in entry['item']['content']:
+			if 'promotedMetadata' in entry['item']['content']['tweet']: # Promoted tweet aka ads
+				return
+			if entry['item']['content']['tweet']['id'] not in obj['globalObjects']['tweets']:
+				_logger.warning(f'Skipping tweet {entry["item"]["content"]["tweet"]["id"]} which is not in globalObjects')
+				return
+			tweet = obj['globalObjects']['tweets'][entry['item']['content']['tweet']['id']]
+		else:
+			raise snscrape.base.ScraperException(f'Unable to handle entry {entryId!r}')
+		yield self._tweet_to_tweet(tweet, obj)
+
 	def _get_tweet_id(self, tweet):
 		return tweet['id'] if 'id' in tweet else int(tweet['id_str'])
 
-	def _make_tweet(self, tweet, user, retweetedTweet = None, quotedTweet = None, card = None, noteTweet = None, **kwargs):
+	def _make_tweet(self, tweet, user, retweetedTweet = None, quotedTweet = None, card = None, **kwargs):
 		tweetId = self._get_tweet_id(tweet)
 		kwargs['id'] = tweetId
-		if noteTweet:
-			kwargs['rawContent'] = noteTweet['text']
-			entities = noteTweet['entity_set']
-		else:
-			kwargs['rawContent'] = tweet['full_text']
-			entities = tweet['entities']
-		links = entities.get('urls')
-		kwargs['renderedContent'] = self._render_text_with_urls(kwargs['rawContent'], links)
+		kwargs['rawContent'] = tweet['full_text']
+		kwargs['renderedContent'] = self._render_text_with_urls(tweet['full_text'], tweet['entities'].get('urls'))
 		kwargs['user'] = user
 		kwargs['date'] = email.utils.parsedate_to_datetime(tweet['created_at'])
-		if links:
+		if tweet['entities'].get('urls'):
 			kwargs['links'] = [TextLink(
 			                     text = u.get('display_url'),
 			                     url = u['expanded_url'],
 			                     tcourl = u['url'],
 			                     indices = tuple(u['indices']),
-			                   ) for u in links]
-		kwargs['url'] = f'https://twitter.com/{getattr(user, "username", "i/web")}/status/{tweetId}'
+			                   ) for u in tweet['entities']['urls']]
+		kwargs['url'] = f'https://twitter.com/{user.username}/status/{tweetId}'
 		kwargs['replyCount'] = tweet['reply_count']
 		kwargs['retweetCount'] = tweet['retweet_count']
 		kwargs['likeCount'] = tweet['favorite_count']
@@ -984,14 +916,14 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			inReplyToUserId = int(tweet['in_reply_to_user_id_str'])
 			if inReplyToUserId == kwargs['user'].id:
 				kwargs['inReplyToUser'] = kwargs['user']
-			elif entities.get('user_mentions'):
-				for u in entities['user_mentions']:
+			elif tweet['entities'].get('user_mentions'):
+				for u in tweet['entities']['user_mentions']:
 					if u['id_str'] == tweet['in_reply_to_user_id_str']:
 						kwargs['inReplyToUser'] = User(username = u['screen_name'], id = u['id'] if 'id' in u else int(u['id_str']), displayname = u['name'])
 			if 'inReplyToUser' not in kwargs:
 				kwargs['inReplyToUser'] = User(username = tweet['in_reply_to_screen_name'], id = inReplyToUserId)
-		if entities.get('user_mentions'):
-			kwargs['mentionedUsers'] = [User(username = u['screen_name'], id = u['id'] if 'id' in u else int(u['id_str']), displayname = u['name']) for u in entities['user_mentions']]
+		if tweet['entities'].get('user_mentions'):
+			kwargs['mentionedUsers'] = [User(username = u['screen_name'], id = u['id'] if 'id' in u else int(u['id_str']), displayname = u['name']) for u in tweet['entities']['user_mentions']]
 
 		# https://developer.twitter.com/en/docs/tutorials/filtering-tweets-by-location
 		if tweet.get('coordinates'):
@@ -1007,10 +939,10 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			if 'coordinates' not in kwargs and tweet['place'].get('bounding_box') and (coords := tweet['place']['bounding_box']['coordinates']) and coords[0] and len(coords[0][0]) == 2:
 				# Take the first (longitude, latitude) couple of the "place square"
 				kwargs['coordinates'] = Coordinates(coords[0][0][0], coords[0][0][1])
-		if entities.get('hashtags'):
-			kwargs['hashtags'] = [o['text'] for o in entities['hashtags']]
-		if entities.get('symbols'):
-			kwargs['cashtags'] = [o['text'] for o in entities['symbols']]
+		if tweet['entities'].get('hashtags'):
+			kwargs['hashtags'] = [o['text'] for o in tweet['entities']['hashtags']]
+		if tweet['entities'].get('symbols'):
+			kwargs['cashtags'] = [o['text'] for o in tweet['entities']['symbols']]
 		if card:
 			kwargs['card'] = card
 			if hasattr(card, 'url') and '//t.co/' in card.url:
@@ -1027,8 +959,6 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 						break
 				else:
 					_logger.warning(f'Could not translate t.co card URL on tweet {tweetId}')
-		if 'bookmark_count' in tweet:
-			kwargs['bookmarkCount'] = tweet['bookmark_count']
 		return Tweet(**kwargs)
 
 	def _make_medium(self, medium, tweetId):
@@ -1076,21 +1006,35 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		bindingValues = {}
 
 		userRefs = {}
-		for o in card['legacy'].get('user_refs_results', []):
-			if 'result' not in o:
-				_logger.warning(f'Empty user ref object in card on tweet {tweetId}')
-				continue
-			user = self._graphql_user_results_to_user(o)
-			if isinstance(user, UserRef):
-				_logger.warning(f'Unavailable user in card on tweet {tweetId}')
-				continue
-			if user.id in userRefs:
-				if userRefs[user.id] != user:
-					_logger.warning(f'Duplicate user {user.id} with differing data in card on tweet {tweetId}')
-				continue
-			userRefs[user.id] = user
+		if apiType is _TwitterAPIType.V2:
+			for o in card.get('users', {}).values():
+				userId = o['id']
+				assert userId not in userRefs
+				userRefs[userId] = self._user_to_user(o)
+		elif apiType is _TwitterAPIType.GRAPHQL:
+			for o in card['legacy'].get('user_refs_results', []):
+				if 'result' not in o:
+					_logger.warning(f'Empty user ref object in card on tweet {tweetId}')
+					continue
+				o = o['result']
+				if o['__typename'] == 'UserUnavailable':
+					_logger.warning(f'Unavailable user in card on tweet {tweetId}')
+					continue
+				userId = int(o['rest_id'])
+				if 'legacy' in o:
+					user = self._user_to_user(o['legacy'], id_ = userId)
+				else:
+					user = UserRef(id = userId)
+				if userId in userRefs:
+					if userRefs[userId] != user:
+						_logger.warning(f'Duplicate user {userId} with differing data in card on tweet {tweetId}')
+					continue
+				userRefs[userId] = user
 
-		messyBindingValues = ((x['key'], x['value']) for x in card['legacy']['binding_values'])
+		if apiType is _TwitterAPIType.V2:
+			messyBindingValues = card['binding_values'].items()
+		elif apiType is _TwitterAPIType.GRAPHQL:
+			messyBindingValues = ((x['key'], x['value']) for x in card['legacy']['binding_values'])
 		for key, value in messyBindingValues:
 			if 'type' not in value:
 				# Silently ignore creator/site entries since they frequently appear like this.
@@ -1116,7 +1060,10 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			else:
 				_logger.warning(f'Unsupported card value type on {key!r} on tweet {tweetId}: {value["type"]!r}')
 
-		cardName = card['legacy']['name']
+		if apiType is _TwitterAPIType.V2:
+			cardName = card['name']
+		elif apiType is _TwitterAPIType.GRAPHQL:
+			cardName = card['legacy']['name']
 
 		if cardName in ('summary', 'summary_large_image', 'app', 'direct_store_link_app'):
 			keyMap = {
@@ -1416,6 +1363,21 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			imageDescription = vibe['imgDescription'],
 		)
 
+	def _tweet_to_tweet(self, tweet, obj):
+		user = self._user_to_user(obj['globalObjects']['users'][tweet['user_id_str']])
+		kwargs = {}
+		if 'retweeted_status_id_str' in tweet:
+			kwargs['retweetedTweet'] = self._tweet_to_tweet(obj['globalObjects']['tweets'][tweet['retweeted_status_id_str']], obj)
+		if 'quoted_status_id_str' in tweet and tweet['quoted_status_id_str'] in obj['globalObjects']['tweets']:
+			kwargs['quotedTweet'] = self._tweet_to_tweet(obj['globalObjects']['tweets'][tweet['quoted_status_id_str']], obj)
+		if 'card' in tweet:
+			kwargs['card'] = self._make_card(tweet['card'], _TwitterAPIType.V2, self._get_tweet_id(tweet))
+		if 'ext_views' in tweet and 'count' in tweet['ext_views']:
+			kwargs['viewCount'] = int(tweet['ext_views']['count'])
+		if 'vibe' in tweet.get('ext', {}):
+			kwargs['vibe'] = self._make_vibe(tweet['ext']['vibe']['r']['ok'])
+		return self._make_tweet(tweet, user, **kwargs)
+
 	def _make_tombstone(self, tweetId, info):
 		if tweetId is None:
 			raise snscrape.base.ScraperException('Cannot create tombstone without tweet ID')
@@ -1428,7 +1390,7 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		else:
 			return Tombstone(id = tweetId)
 
-	def _graphql_timeline_tweet_item_result_to_tweet(self, result, tweetId = None, **kwargs):
+	def _graphql_timeline_tweet_item_result_to_tweet(self, result, tweetId = None):
 		if result['__typename'] == 'Tweet':
 			pass
 		elif result['__typename'] == 'TweetWithVisibilityResults':
@@ -1443,7 +1405,9 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		else:
 			raise snscrape.base.ScraperException(f'Unknown result type {result["__typename"]!r}')
 		tweet = result['legacy']
-		user = self._graphql_user_results_to_user(result['core']['user_results'], userId = int(result['legacy']['user_id_str']))
+		userId = int(result['core']['user_results']['result']['rest_id'])
+		user = self._user_to_user(result['core']['user_results']['result']['legacy'], id_ = userId)
+		kwargs = {}
 		if 'retweeted_status_result' in tweet:
 			#TODO Tombstones will cause a crash here.
 			kwargs['retweetedTweet'] = self._graphql_timeline_tweet_item_result_to_tweet(tweet['retweeted_status_result']['result'])
@@ -1469,15 +1433,13 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 				kwargs['quotedTweet'] = TweetRef(id = int(tweet['quoted_status_id_str']))
 		if 'card' in result:
 			kwargs['card'] = self._make_card(result['card'], _TwitterAPIType.GRAPHQL, self._get_tweet_id(tweet))
-		if 'note_tweet' in result:
-			kwargs['noteTweet'] = result['note_tweet']['note_tweet_results']['result']
 		if 'views' in result and 'count' in result['views']:
 			kwargs['viewCount'] = int(result['views']['count'])
 		if 'vibe' in result:
 			kwargs['vibe'] = self._make_vibe(result['vibe'])
 		return self._make_tweet(tweet, user, **kwargs)
 
-	def _graphql_timeline_instructions_to_tweets(self, instructions, includeConversationThreads = False, **kwargs):
+	def _graphql_timeline_instructions_to_tweets(self, instructions, includeConversationThreads = False):
 		for instruction in instructions:
 			if instruction['type'] != 'TimelineAddEntries':
 				continue
@@ -1488,7 +1450,7 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 						if 'result' not in entry['content']['itemContent']['tweet_results']:
 							_logger.warning(f'Skipping empty tweet entry {entry["entryId"]}')
 							continue
-						yield self._graphql_timeline_tweet_item_result_to_tweet(entry['content']['itemContent']['tweet_results']['result'], tweetId = tweetId, **kwargs)
+						yield self._graphql_timeline_tweet_item_result_to_tweet(entry['content']['itemContent']['tweet_results']['result'], tweetId = tweetId)
 					else:
 						_logger.warning('Got unrecognised timeline tweet item(s)')
 				elif entry['entryId'].startswith('homeConversation-'):
@@ -1499,18 +1461,15 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 							tweetId = int(item['entryId'].split('-tweet-', 1)[1])
 							if item['item']['itemContent']['itemType'] == 'TimelineTweet':
 								if 'result' in item['item']['itemContent']['tweet_results']:
-									yield self._graphql_timeline_tweet_item_result_to_tweet(item['item']['itemContent']['tweet_results']['result'], tweetId = tweetId, **kwargs)
+									yield self._graphql_timeline_tweet_item_result_to_tweet(item['item']['itemContent']['tweet_results']['result'], tweetId = tweetId)
 								else:
 									yield TweetRef(id = tweetId)
 				elif includeConversationThreads and entry['entryId'].startswith('conversationthread-'):  #TODO show more cursor?
 					for item in entry['content']['items']:
 						if item['entryId'].startswith(f'{entry["entryId"]}-tweet-'):
-							if item['entryId'][len(entry['entryId']) + 7:].strip('0123456789'):
-								_logger.warning(f'Skipping promoted tweet entry {item["entryId"]}')
-								continue
 							tweetId = int(item['entryId'][len(entry['entryId']) + 7:])
-							yield self._graphql_timeline_tweet_item_result_to_tweet(item['item']['itemContent']['tweet_results']['result'], tweetId = tweetId, **kwargs)
-				elif not entry['entryId'].startswith(('cursor-', 'toptabsrpusermodule-')):
+							yield self._graphql_timeline_tweet_item_result_to_tweet(item['item']['itemContent']['tweet_results']['result'], tweetId = tweetId)
+				elif not entry['entryId'].startswith('cursor-'):
 					_logger.warning(f'Skipping unrecognised entry ID: {entry["entryId"]!r}')
 
 	def _render_text_with_urls(self, text, urls):
@@ -1526,7 +1485,8 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			out.append(text[url['indices'][1] : nextUrl['indices'][0] if nextUrl is not None else None])
 		return ''.join(out)
 
-	def _user_to_user(self, user, id_ = None, **kwargs):
+	def _user_to_user(self, user, id_ = None):
+		kwargs = {}
 		kwargs['username'] = user['screen_name']
 		kwargs['id'] = id_ if id_ else user['id'] if 'id' in user else int(user['id_str'])
 		kwargs['displayname'] = user['name']
@@ -1558,12 +1518,8 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			kwargs['link'] = TextLink(text = entity.get('display_url'), url = entity.get('expanded_url', user['url']), tcourl = user['url'], indices = tuple(entity['indices']))
 		kwargs['profileImageUrl'] = user['profile_image_url_https']
 		kwargs['profileBannerUrl'] = user.get('profile_banner_url')
-		if 'label' not in kwargs and (labelO := user.get('affiliates_highlighted_label', {}).get('label')):
-			kwargs['label'] = self._user_label_to_user_label(labelO)
-		if 'blue' not in kwargs:
-			kwargs['blue'] = user.get('is_blue_verified')
-		if 'blueType' not in kwargs:
-			kwargs['blueType'] = user.get('verified_type')
+		if 'ext' in user and 'highlightedLabel' in user['ext'] and (label := user['ext']['highlightedLabel']['r']['ok'].get('label')):
+			kwargs['label'] = self._user_label_to_user_label(label)
 		return User(**kwargs)
 
 	def _user_label_to_user_label(self, label):
@@ -1577,34 +1533,29 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			labelKwargs['longDescription'] = label['longDescription']['text']
 		return UserLabel(**labelKwargs)
 
-	def _graphql_user_results_to_user_ref(self, obj, userId = None):
-		if userId is None:
-			if 'id' not in obj:
+	def _graphql_user_results_to_user_ref(self, obj):
+		if 'id' not in obj:
+			return None
+		if isinstance(obj['id'], int):
+			userId = obj['id']
+		elif obj['id'].startswith('VXNlclJlc3VsdHM6'):
+			# UserResults:<userid> in base64
+			try:
+				userId = base64.b64decode(obj['id'])
+			except ValueError:
 				return None
-			if isinstance(obj['id'], int):
-				userId = obj['id']
-			elif obj['id'].startswith('VXNlclJlc3VsdHM6'):
-				# UserResults:<userid> in base64
-				try:
-					userId = base64.b64decode(obj['id'])
-				except ValueError:
-					return None
-				assert userId.startswith(b'UserResults:')
-				userId = int(userId.split(b':', 1)[1])
+			assert userId.startswith(b'UserResults:')
+			userId = int(userId.split(b':', 1)[1])
 		kwargs = {}
 		if 'result' in obj and obj['result']['__typename'] == 'UserUnavailable' and 'unavailable_message' in obj['result']:
 			kwargs['text'] = obj['result']['unavailable_message']['text']
 			kwargs['textLinks'] = [TextLink(text = kwargs['text'][x['fromIndex']:x['toIndex']], url = x['ref']['url'], tcourl = None, indices = (x['fromIndex'], x['toIndex'])) for x in obj['result']['unavailable_message']['entities']]
 		return UserRef(id = userId, **kwargs)
 
-	def _graphql_user_results_to_user(self, results, userId = None):
+	def _graphql_user_results_to_user(self, results):
 		if 'result' not in results or results['result']['__typename'] == 'UserUnavailable':
-			return self._graphql_user_results_to_user_ref(results, userId)
-		kwargs = {}
-		kwargs['blue'] = results['result']['is_blue_verified']
-		if (labelO := results['result']['affiliates_highlighted_label'].get('label')):
-			kwargs['label'] = self._user_label_to_user_label(labelO)
-		return self._user_to_user(results['result']['legacy'], id_ = userId if userId is not None else int(results['result']['rest_id']), **kwargs)
+			return self._graphql_user_results_to_user_ref(results)
+		return self._user_to_user(results['result']['legacy'], id_ = int(results['result']['rest_id']))
 
 	@classmethod
 	def _cli_construct(cls, argparseArgs, *args, **kwargs):
@@ -1649,50 +1600,66 @@ class TwitterSearchScraper(_TwitterAPIScraper):
 	def get_items(self):
 		if not self._query.strip():
 			raise ValueError('empty query')
-		if self._mode is TwitterSearchScraperMode.USER:
-			raise snscrape.base.ScraperException('User searches currently unsupported')
-
-		paginationVariables = {
-			'rawQuery': self._query,
-			'count': 20,
+		paginationParams = {
+			'include_profile_interstitial_type': '1',
+			'include_blocking': '1',
+			'include_blocked_by': '1',
+			'include_followed_by': '1',
+			'include_want_retweets': '1',
+			'include_mute_edge': '1',
+			'include_can_dm': '1',
+			'include_can_media_tag': '1',
+			'include_ext_has_nft_avatar': '1',
+			'include_ext_is_blue_verified': '1',
+			'include_ext_verified_type': '1',
+			'skip_status': '1',
+			'cards_platform': 'Web-12',
+			'include_cards': '1',
+			'include_ext_alt_text': 'true',
+			'include_ext_limited_action_results': 'false',
+			'include_quote_count': 'true',
+			'include_reply_count': '1',
+			'tweet_mode': 'extended',
+			'include_ext_collab_control': 'true',
+			'include_ext_views': 'true',
+			'include_entities': 'true',
+			'include_user_entities': 'true',
+			'include_ext_media_color': 'true',
+			'include_ext_media_availability': 'true',
+			'include_ext_sensitive_media_warning': 'true',
+			'include_ext_trusted_friends_metadata': 'true',
+			'send_error_codes': 'true',
+			'simple_quoted_tweet': 'true',
+			'q': self._query,
+		}
+		if self._mode is TwitterSearchScraperMode.LIVE:
+			paginationParams = {
+				**paginationParams,
+				'tweet_search_mode': 'live',
+			}
+		elif self._mode is TwitterSearchScraperMode.TOP:
+			pass
+		elif self._mode is TwitterSearchScraperMode.USER:
+			paginationParams = {
+				**paginationParams,
+				'result_filter': 'user',
+				'query_source': '',
+			}
+		paginationParams = {
+			**paginationParams,
+			'count': '20',
+			'query_source': 'spelling_expansion_revert_click',
 			'cursor': None,
-			'product': 'Latest' if self._mode is TwitterSearchScraperMode.LIVE else 'Top',
-			'withDownvotePerspective': False,
-			'withReactionsMetadata': False,
-			'withReactionsPerspective': False,
+			'pc': '1',
+			'spelling_corrections': '1',
+			'include_ext_edit_control': 'true',
+			'ext': 'mediaStats,highlightedLabel,hasNftAvatar,voiceInfo,enrichments,superFollowMetadata,unmentionInfo,editControl,collab_control,vibe',
 		}
-		variables = paginationVariables.copy()
-		del variables['cursor']
-		features = {
-			'rweb_lists_timeline_redesign_enabled': False,
-			'blue_business_profile_image_shape_enabled': False,
-			'responsive_web_graphql_exclude_directive_enabled': True,
-			'verified_phone_label_enabled': False,
-			'creator_subscriptions_tweet_preview_api_enabled': False,
-			'responsive_web_graphql_timeline_navigation_enabled': True,
-			'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
-			'tweetypie_unmention_optimization_enabled': True,
-			'vibe_api_enabled': True,
-			'responsive_web_edit_tweet_api_enabled': True,
-			'graphql_is_translatable_rweb_tweet_is_translatable_enabled': True,
-			'view_counts_everywhere_api_enabled': True,
-			'longform_notetweets_consumption_enabled': True,
-			'tweet_awards_web_tipping_enabled': False,
-			'freedom_of_speech_not_reach_fetch_enabled': False,
-			'standardized_nudges_misinfo': True,
-			'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled': False,
-			'interactive_text_enabled': True,
-			'responsive_web_text_conversations_enabled': False,
-			'longform_notetweets_rich_text_read_enabled': False,
-			'longform_notetweets_inline_media_enabled': False,
-			'responsive_web_enhance_cards_enabled': False,
-			'responsive_web_twitter_blue_verified_badge_is_enabled': True,
-		}
-		params = {'variables': variables, 'features': features}
-		paginationParams = {'variables': paginationVariables, 'features': features}
+		params = paginationParams.copy()
+		del params['cursor']
 
-		for obj in self._iter_api_data('https://twitter.com/i/api/graphql/7jT5GT59P8IFjgxwqnEdQw/SearchTimeline', _TwitterAPIType.GRAPHQL, params, paginationParams, cursor = self._cursor, instructionsPath = ['data', 'search_by_raw_query', 'search_timeline', 'timeline', 'instructions']):
-			yield from self._graphql_timeline_instructions_to_tweets(obj['data']['search_by_raw_query']['search_timeline']['timeline']['instructions'])
+		for obj in self._iter_api_data('https://api.twitter.com/2/search/adaptive.json', _TwitterAPIType.V2, params, paginationParams, cursor = self._cursor):
+			yield from self._v2_timeline_instructions_to_tweets_or_users(obj)
 
 	@classmethod
 	def _cli_setup_parser(cls, subparser):
@@ -1723,26 +1690,59 @@ class TwitterUserScraper(TwitterSearchScraper):
 		self._ensure_guest_token()
 		if not self._isUserId:
 			fieldName = 'screen_name'
-			endpoint = 'https://twitter.com/i/api/graphql/pVrmNaXcxPjisIvKtLDMEA/UserByScreenName'
+			endpoint = 'https://twitter.com/i/api/graphql/7mjxD3-C6BxitPMVQ6w0-Q/UserByScreenName'
 		else:
 			fieldName = 'userId'
-			endpoint = 'https://twitter.com/i/api/graphql/1YAM811Q8Ry4XyPpJclURQ/UserByRestId'
-		variables = {fieldName: str(self._user), 'withSafetyModeUserFields': True}
-		features = {
-			'blue_business_profile_image_shape_enabled': True,
-			'responsive_web_graphql_exclude_directive_enabled': True,
-			'verified_phone_label_enabled': False,
-			'highlights_tweets_tab_ui_enabled': False,
-			'creator_subscriptions_tweet_preview_api_enabled': False,
-			'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
-			'responsive_web_graphql_timeline_navigation_enabled': True,
-		}
-		obj = self._get_api_data(endpoint, _TwitterAPIType.GRAPHQL, params = {'variables': variables, 'features': features}, instructionsPath = ['data', 'user'])
+			endpoint = 'https://twitter.com/i/api/graphql/I5nvpI91ljifos1Y3Lltyg/UserByRestId'
+		variables = {fieldName: str(self._user), 'withSafetyModeUserFields': True, 'withSuperFollowsUserFields': True}
+		obj = self._get_api_data(endpoint, _TwitterAPIType.GRAPHQL, params = {'variables': variables})
 		if not obj['data'] or 'result' not in obj['data']['user']:
-			raise snscrape.base.ScraperError('Empty response')
+			_logger.warning('Empty response')
+			return None
 		if obj['data']['user']['result']['__typename'] == 'UserUnavailable':
-			raise snscrape.base.EntityUnavailable('User unavailable')
-		return self._graphql_user_results_to_user(obj['data']['user'])
+			_logger.warning('User unavailable')
+			return None
+		user = obj['data']['user']['result']
+		rawDescription = user['legacy']['description']
+		renderedDescription = self._render_text_with_urls(rawDescription, user['legacy']['entities']['description']['urls'])
+		link = None
+		if user['legacy'].get('url'):
+			entity = user['legacy']['entities'].get('url', {}).get('urls', [None])[0]
+			if not entity or entity['url'] != user['legacy']['url']:
+				_logger.warning(f'Link inconsistency on user')
+			if not entity:
+				entity = {'indices': (0, len(user['legacy']['url']))}
+			link = TextLink(text = entity.get('display_url'), url = entity.get('expanded_url', user['legacy']['url']), tcourl = user['legacy']['url'], indices = tuple(entity['indices']))
+		label = None
+		if (labelO := user['affiliates_highlighted_label'].get('label')):
+			label = self._user_label_to_user_label(labelO)
+		return User(
+			username = user['legacy']['screen_name'],
+			id = int(user['rest_id']),
+			displayname = user['legacy']['name'],
+			rawDescription = rawDescription,
+			renderedDescription = renderedDescription,
+			descriptionLinks = [TextLink(
+			                      text = x.get('display_url'),
+			                      url = x['expanded_url'],
+			                      tcourl = x['url'],
+			                      indices = tuple(x['indices']),
+			                    ) for x in user['legacy']['entities']['description']['urls']],
+			verified = user['legacy']['verified'],
+			created = email.utils.parsedate_to_datetime(user['legacy']['created_at']),
+			followersCount = user['legacy']['followers_count'],
+			friendsCount = user['legacy']['friends_count'],
+			statusesCount = user['legacy']['statuses_count'],
+			favouritesCount = user['legacy']['favourites_count'],
+			listedCount = user['legacy']['listed_count'],
+			mediaCount = user['legacy']['media_count'],
+			location = user['legacy']['location'],
+			protected = user['legacy']['protected'],
+			link = link,
+			profileImageUrl = user['legacy']['profile_image_url_https'],
+			profileBannerUrl = user['legacy'].get('profile_banner_url'),
+			label = label,
+		  )
 
 	def get_items(self):
 		if self._isUserId:
@@ -1783,25 +1783,28 @@ class TwitterProfileScraper(TwitterUserScraper):
 			userId = self.entity.id
 		else:
 			userId = self._user
-
 		paginationVariables = {
 			'userId': userId,
 			'count': 100,
 			'cursor': None,
 			'includePromotedContent': True,
 			'withCommunity': True,
+			'withSuperFollowsUserFields': True,
+			'withDownvotePerspective': False,
+			'withReactionsMetadata': False,
+			'withReactionsPerspective': False,
+			'withSuperFollowsTweetFields': True,
 			'withVoice': True,
 			'withV2Timeline': True,
 		}
 		variables = paginationVariables.copy()
 		del variables['cursor']
 		features = {
-			'rweb_lists_timeline_redesign_enabled': False,
-			'blue_business_profile_image_shape_enabled': True,
-			'responsive_web_graphql_exclude_directive_enabled': True,
+			'responsive_web_twitter_blue_verified_badge_is_enabled': True,
+			'responsive_web_graphql_exclude_directive_enabled': False,
 			'verified_phone_label_enabled': False,
-			'creator_subscriptions_tweet_preview_api_enabled': False,
 			'responsive_web_graphql_timeline_navigation_enabled': True,
+			'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
 			'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
 			'tweetypie_unmention_optimization_enabled': True,
 			'vibe_api_enabled': True,
@@ -1810,13 +1813,11 @@ class TwitterProfileScraper(TwitterUserScraper):
 			'view_counts_everywhere_api_enabled': True,
 			'longform_notetweets_consumption_enabled': True,
 			'tweet_awards_web_tipping_enabled': False,
-			'freedom_of_speech_not_reach_fetch_enabled': True,
+			'freedom_of_speech_not_reach_fetch_enabled': False,
 			'standardized_nudges_misinfo': True,
 			'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled': False,
 			'interactive_text_enabled': True,
 			'responsive_web_text_conversations_enabled': False,
-			'longform_notetweets_rich_text_read_enabled': True,
-			'longform_notetweets_inline_media_enabled': False,
 			'responsive_web_enhance_cards_enabled': False,
 		}
 
@@ -1824,17 +1825,18 @@ class TwitterProfileScraper(TwitterUserScraper):
 		paginationParams = {'variables': paginationVariables, 'features': features}
 
 		gotPinned = False
-		for obj in self._iter_api_data('https://twitter.com/i/api/graphql/fn9oRltM1N4thkh5CVusPg/UserTweetsAndReplies', _TwitterAPIType.GRAPHQL, params, paginationParams, instructionsPath = ['data', 'user', 'result', 'timeline_v2', 'timeline', 'instructions']):
+		for obj in self._iter_api_data('https://twitter.com/i/api/graphql/nrdle2catTyGnTyj1Qa7wA/UserTweetsAndReplies', _TwitterAPIType.GRAPHQL, params, paginationParams):
 			if obj['data']['user']['result']['__typename'] == 'UserUnavailable':
-				raise snscrape.base.EntityUnavailable('User unavailable')
+				_logger.warning('User unavailable')
+				break
 			instructions = obj['data']['user']['result']['timeline_v2']['timeline']['instructions']
 			if not gotPinned:
 				for instruction in instructions:
 					if instruction['type'] == 'TimelinePinEntry':
 						gotPinned = True
 						tweetId = int(instruction['entry']['entryId'][6:]) if instruction['entry']['entryId'].startswith('tweet-') else None
-						yield self._graphql_timeline_tweet_item_result_to_tweet(instruction['entry']['content']['itemContent']['tweet_results']['result'], tweetId = tweetId, pinned = True)
-			yield from self._graphql_timeline_instructions_to_tweets(instructions, pinned = False)
+						yield self._graphql_timeline_tweet_item_result_to_tweet(instruction['entry']['content']['itemContent']['tweet_results']['result'], tweetId = tweetId)
+			yield from self._graphql_timeline_instructions_to_tweets(instructions)
 
 
 class TwitterHashtagScraper(TwitterSearchScraper):
@@ -1901,17 +1903,20 @@ class TwitterTweetScraper(_TwitterAPIScraper):
 			'withCommunity': True,
 			'withQuickPromoteEligibilityTweetFields': True,
 			'withBirdwatchNotes': False,
+			'withSuperFollowsUserFields': True,
+			'withDownvotePerspective': False,
+			'withReactionsMetadata': False,
+			'withReactionsPerspective': False,
+			'withSuperFollowsTweetFields': True,
 			'withVoice': True,
 			'withV2Timeline': True,
 		}
 		variables = paginationVariables.copy()
 		del variables['cursor'], variables['referrer']
 		features = {
-			'rweb_lists_timeline_redesign_enabled': False,
-			'blue_business_profile_image_shape_enabled': True,
-			'responsive_web_graphql_exclude_directive_enabled': True,
+			'responsive_web_twitter_blue_verified_badge_is_enabled': True,
+			'responsive_web_graphql_exclude_directive_enabled': False,
 			'verified_phone_label_enabled': False,
-			'creator_subscriptions_tweet_preview_api_enabled': False,
 			'responsive_web_graphql_timeline_navigation_enabled': True,
 			'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
 			'tweetypie_unmention_optimization_enabled': True,
@@ -1921,22 +1926,19 @@ class TwitterTweetScraper(_TwitterAPIScraper):
 			'view_counts_everywhere_api_enabled': True,
 			'longform_notetweets_consumption_enabled': True,
 			'tweet_awards_web_tipping_enabled': False,
-			'freedom_of_speech_not_reach_fetch_enabled': True,
+			'freedom_of_speech_not_reach_fetch_enabled': False,
 			'standardized_nudges_misinfo': True,
 			'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled': False,
 			'interactive_text_enabled': True,
 			'responsive_web_text_conversations_enabled': False,
-			'longform_notetweets_rich_text_read_enabled': True,
-			'longform_notetweets_inline_media_enabled': False,
 			'responsive_web_enhance_cards_enabled': False,
 		}
 
 		params = {'variables': variables, 'features': features}
 		paginationParams = {'variables': paginationVariables, 'features': features}
-		url = 'https://twitter.com/i/api/graphql/miKSMGb2R1SewIJv2-ablQ/TweetDetail'
-		instructionsPath = ['data', 'threaded_conversation_with_injections_v2', 'instructions']
+		url = 'https://twitter.com/i/api/graphql/NNiD2K-nEYUfXlMwGCocMQ/TweetDetail'
 		if self._mode is TwitterTweetScraperMode.SINGLE:
-			obj = self._get_api_data(url, _TwitterAPIType.GRAPHQL, params = params, instructionsPath = instructionsPath)
+			obj = self._get_api_data(url, _TwitterAPIType.GRAPHQL, params = params)
 			if not obj['data']:
 				return
 			for instruction in obj['data']['threaded_conversation_with_injections_v2']['instructions']:
@@ -1947,7 +1949,7 @@ class TwitterTweetScraper(_TwitterAPIScraper):
 						yield self._graphql_timeline_tweet_item_result_to_tweet(entry['content']['itemContent']['tweet_results']['result'], tweetId = self._tweetId)
 						break
 		elif self._mode is TwitterTweetScraperMode.SCROLL:
-			for obj in self._iter_api_data(url, _TwitterAPIType.GRAPHQL, params, paginationParams, direction = _ScrollDirection.BOTH, instructionsPath = instructionsPath):
+			for obj in self._iter_api_data(url, _TwitterAPIType.GRAPHQL, params, paginationParams, direction = _ScrollDirection.BOTH):
 				if not obj['data']:
 					continue
 				yield from self._graphql_timeline_instructions_to_tweets(obj['data']['threaded_conversation_with_injections_v2']['instructions'], includeConversationThreads = True)
@@ -1961,7 +1963,7 @@ class TwitterTweetScraper(_TwitterAPIScraper):
 				thisPagParams['variables']['focalTweetId'] = str(tweetId)
 				thisParams = copy.deepcopy(thisPagParams)
 				del thisPagParams['variables']['cursor'], thisPagParams['variables']['referrer']
-				for obj in self._iter_api_data(url, _TwitterAPIType.GRAPHQL, thisParams, thisPagParams, direction = _ScrollDirection.BOTH, instructionsPath = instructionsPath):
+				for obj in self._iter_api_data(url, _TwitterAPIType.GRAPHQL, thisParams, thisPagParams, direction = _ScrollDirection.BOTH):
 					if not obj['data']:
 						continue
 					for tweet in self._graphql_timeline_instructions_to_tweets(obj['data']['threaded_conversation_with_injections_v2']['instructions'], includeConversationThreads = True):
@@ -2013,20 +2015,23 @@ class TwitterCommunityScraper(_TwitterAPIScraper):
 				'communityId': str(self._communityId),
 				'withDmMuting': False,
 				'withSafetyModeUserFields': False,
+				'withSuperFollowsUserFields': True,
 			},
 			'features': {
-				'blue_business_profile_image_shape_enabled': True,
-				'responsive_web_graphql_exclude_directive_enabled': True,
+				'responsive_web_graphql_exclude_directive_enabled': False,
 				'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
 				'responsive_web_graphql_timeline_navigation_enabled': True,
+				'responsive_web_twitter_blue_verified_badge_is_enabled': True,
 				'verified_phone_label_enabled': False,
 			},
 		}
-		obj = self._get_api_data('https://twitter.com/i/api/graphql/bC3Saf4niY6YuzJWV2oUGg/CommunitiesFetchOneQuery', _TwitterAPIType.GRAPHQL, params = params, instructionsPath = ['data', 'communityResults'])
+		obj = self._get_api_data('https://api.twitter.com/graphql/MO8cE7aTvaenXJX_teUGcA/CommunitiesFetchOneQuery', _TwitterAPIType.GRAPHQL, params = params)
 		if not obj['data'] or 'result' not in obj['data']['communityResults']:
-			raise snscrape.base.ScraperException('Empty response')
+			_logger.warning('Empty response')
+			return None
 		if obj['data']['communityResults']['result']['__typename'] == 'CommunityUnavailable':
-			raise snscrape.base.EntityUnavailable('Community unavailable')
+			_logger.warning('Community unavailable')
+			return None
 		community = obj['data']['communityResults']['result']
 		optKwargs = {}
 		if 'description' in community:
@@ -2052,15 +2057,18 @@ class TwitterCommunityScraper(_TwitterAPIScraper):
 			'cursor': None,
 			'communityId': str(self._communityId),
 			'withCommunity': True,
+			'withSuperFollowsUserFields': True,
+			'withDownvotePerspective': False,
+			'withReactionsMetadata': False,
+			'withReactionsPerspective': False,
+			'withSuperFollowsTweetFields': True,
 		}
 		variables = paginationVariables.copy()
 		del variables['count'], variables['cursor']
 		features = {
-			'rweb_lists_timeline_redesign_enabled': False,
-			'blue_business_profile_image_shape_enabled': True,
-			'responsive_web_graphql_exclude_directive_enabled': True,
+			'responsive_web_twitter_blue_verified_badge_is_enabled': True,
+			'responsive_web_graphql_exclude_directive_enabled': False,
 			'verified_phone_label_enabled': False,
-			'creator_subscriptions_tweet_preview_api_enabled': False,
 			'responsive_web_graphql_timeline_navigation_enabled': True,
 			'responsive_web_graphql_skip_user_profile_image_extensions_enabled': False,
 			'tweetypie_unmention_optimization_enabled': True,
@@ -2070,21 +2078,20 @@ class TwitterCommunityScraper(_TwitterAPIScraper):
 			'view_counts_everywhere_api_enabled': True,
 			'longform_notetweets_consumption_enabled': True,
 			'tweet_awards_web_tipping_enabled': False,
-			'freedom_of_speech_not_reach_fetch_enabled': True,
+			'freedom_of_speech_not_reach_fetch_enabled': False,
 			'standardized_nudges_misinfo': True,
 			'tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled': False,
 			'interactive_text_enabled': True,
 			'responsive_web_text_conversations_enabled': False,
-			'longform_notetweets_rich_text_read_enabled': True,
-			'longform_notetweets_inline_media_enabled': False,
 			'responsive_web_enhance_cards_enabled': False,
 		}
 		params = {'variables': variables, 'features': features}
 		paginationParams = {'variables': paginationVariables, 'features': features}
 
-		for obj in self._iter_api_data('https://twitter.com/i/api/graphql/9nnDM-yum8Te--T2REfgkg/CommunityTweetsTimeline', _TwitterAPIType.GRAPHQL, params, paginationParams, instructionsPath = ['data', 'communityResults', 'result', 'community_timeline', 'timeline', 'instructions']):
+		for obj in self._iter_api_data('https://api.twitter.com/graphql/Qvst9FkHq45wuqicCvMpVw/CommunityTweetsTimeline', _TwitterAPIType.GRAPHQL, params, paginationParams):
 			if obj['data']['communityResults']['result']['__typename'] == 'CommunityUnavailable':
-				raise snscrape.base.EntityUnavailable('Community unavailable')
+				_logger.warning('Community unavailable')
+				break
 			yield from self._graphql_timeline_instructions_to_tweets(obj['data']['communityResults']['result']['community_timeline']['timeline']['instructions'])
 
 	@classmethod
