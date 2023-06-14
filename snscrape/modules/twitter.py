@@ -72,7 +72,6 @@ import datetime
 import email.utils
 import enum
 import filelock
-import functools
 import itertools
 import json
 import random
@@ -799,7 +798,7 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 		del self._session.cookies['gt']
 		del self._apiHeaders['x-guest-token']
 
-	def _check_api_response(self, r, apiType, instructionsPath):
+	def _check_api_response(self, r):
 		if r.status_code in (403, 404, 429):
 			if r.status_code == 429 and r.headers.get('x-rate-limit-remaining', '') == '0' and 'x-rate-limit-reset' in r.headers:
 				blockUntil = min(int(r.headers['x-rate-limit-reset']), int(time.time()) + 900)
@@ -812,31 +811,27 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 			return False, 'content type is not JSON'
 		if r.status_code != 200:
 			return False, f'non-200 status code ({r.status_code})'
-		try:
-			obj = r.json()
-		except json.JSONDecodeError as e:
-			return False, f'received invalid JSON from Twitter ({e})'
-		# Pass the already-parsed object outwards so it doesn't need to be decoded twice.
-		r._snscrapeObj = obj
-		if apiType is _TwitterAPIType.GRAPHQL and 'errors' in obj:
-			msg = 'Twitter responded with an error: ' + ', '.join(f'{e["name"]}: {e["message"]}' for e in obj['errors'])
-			instructions = obj
-			for k in instructionsPath:
-				instructions = instructions.get(k, {})
-			if instructions:
-				# Emit a warning if there are instructions since it could indicate incomplete data
-				_logger.warn(msg)
-				return True, None
-			else:
-				return False, msg
 		return True, None
 
 	def _get_api_data(self, endpoint, apiType, params, instructionsPath = None):
 		self._ensure_guest_token()
 		if apiType is _TwitterAPIType.GRAPHQL:
 			params = urllib.parse.urlencode({k: json.dumps(v, separators = (',', ':')) for k, v in params.items()}, quote_via = urllib.parse.quote)
-		r = self._get(endpoint, params = params, headers = self._apiHeaders, responseOkCallback = functools.partial(self._check_api_response, apiType = apiType, instructionsPath = instructionsPath))
-		return r._snscrapeObj
+		r = self._get(endpoint, params = params, headers = self._apiHeaders, responseOkCallback = self._check_api_response)
+		try:
+			obj = r.json()
+		except json.JSONDecodeError as e:
+			raise snscrape.base.ScraperException('Received invalid JSON from Twitter') from e
+		if apiType is _TwitterAPIType.GRAPHQL and 'errors' in obj:
+			msg = 'Twitter responded with an error: ' + ', '.join(f'{e["name"]}: {e["message"]}' for e in obj['errors'])
+			instructions = obj
+			for k in instructionsPath:
+				instructions = instructions.get(k, {})
+			if instructions:
+				_logger.warning(msg)
+			else:
+				raise snscrape.base.ScraperException(msg)
+		return obj
 
 	def _iter_api_data(self, endpoint, apiType, params, paginationParams = None, cursor = None, direction = _ScrollDirection.BOTTOM, instructionsPath = None):
 		# Iterate over endpoint with params/paginationParams, optionally starting from a cursor
@@ -943,12 +938,10 @@ class _TwitterAPIScraper(snscrape.base.Scraper):
 	def _make_tweet(self, tweet, user, retweetedTweet = None, quotedTweet = None, card = None, noteTweet = None, **kwargs):
 		tweetId = self._get_tweet_id(tweet)
 		kwargs['id'] = tweetId
-		if noteTweet and 'text' in noteTweet:
+		if noteTweet:
 			kwargs['rawContent'] = noteTweet['text']
 			entities = noteTweet['entity_set']
 		else:
-			if noteTweet:
-				_logger.warning(f'Twitter returned an empty note tweet in tweet {tweetId}; text and entities might be incomplete')
 			kwargs['rawContent'] = tweet['full_text']
 			entities = tweet['entities']
 		links = entities.get('urls')
@@ -1831,9 +1824,8 @@ class TwitterProfileScraper(TwitterUserScraper):
 		paginationParams = {'variables': paginationVariables, 'features': features}
 
 		gotPinned = False
+		previousPagesTweetIds = set()
 		for obj in self._iter_api_data('https://twitter.com/i/api/graphql/fn9oRltM1N4thkh5CVusPg/UserTweetsAndReplies', _TwitterAPIType.GRAPHQL, params, paginationParams, instructionsPath = ['data', 'user', 'result', 'timeline_v2', 'timeline', 'instructions']):
-			if not obj['data'] or 'result' not in obj['data']['user']:
-				raise snscrape.base.ScraperException('Empty response')
 			if obj['data']['user']['result']['__typename'] == 'UserUnavailable':
 				raise snscrape.base.EntityUnavailable('User unavailable')
 			instructions = obj['data']['user']['result']['timeline_v2']['timeline']['instructions']
@@ -1843,8 +1835,14 @@ class TwitterProfileScraper(TwitterUserScraper):
 						gotPinned = True
 						tweetId = int(instruction['entry']['entryId'][6:]) if instruction['entry']['entryId'].startswith('tweet-') else None
 						yield self._graphql_timeline_tweet_item_result_to_tweet(instruction['entry']['content']['itemContent']['tweet_results']['result'], tweetId = tweetId, pinned = True)
+			tweets = list(self._graphql_timeline_instructions_to_tweets(instructions, pinned = False))
+			pageTweetIds = frozenset(tweet.id for tweet in tweets)
+			if len(pageTweetIds) > 0 and pageTweetIds in previousPagesTweetIds:
+				_logger.warning("Found duplicate page of tweets, stopping as assumed cycle found in Twitter's pagination")
+				break
+			previousPagesTweetIds.add(pageTweetIds)
 			# Includes tweets by other users on conversations, don't return those
-			for tweet in self._graphql_timeline_instructions_to_tweets(instructions, pinned = False):
+			for tweet in tweets:
 				if getattr(getattr(tweet, 'user', None), 'id', userId) != userId:
 					continue
 				yield tweet
